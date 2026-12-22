@@ -1,35 +1,28 @@
 
-name: Build Android APK
+name: Web to APK Builder
 
 on:
   workflow_dispatch:
     inputs:
       jobId:
-        description: Build job ID
+        description: Build Job ID
         required: true
         type: string
-
       userId:
-        description: Telegram user ID
+        description: Telegram User ID
         required: true
         type: string
-
       payload:
-        description: Build payload JSON
+        description: Website URL or ZIP file path
         required: true
         type: string
 
 permissions:
   contents: read
-  actions: read
-
-concurrency:
-  group: android-build-${{ github.run_id }}
-  cancel-in-progress: false
 
 jobs:
   build:
-    name: Android APK Builder
+    name: Build Website APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -37,86 +30,71 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Show Build Information
-        run: |
-          echo "Job ID: ${{ inputs.jobId }}"
-          echo "User ID: ${{ inputs.userId }}"
-          echo "Build started"
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-          cache: gradle
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
+          java-version: '21'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Accept Android Licenses
         run: |
           yes | sdkmanager --licenses || true
 
-      - name: Check Flutter
+      - name: Prepare Web Project
         run: |
-          flutter --version
-          flutter doctor -v
+          mkdir -p www
+          cat > www/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Web APK</title>
+          </head>
+          <body>
+            <h2>Website APK</h2>
+            <p>Website project is ready.</p>
+          </body>
+          </html>
+          EOF
 
-      - name: Validate Flutter Project
+      - name: Setup Capacitor
         run: |
-          if [ ! -f pubspec.yaml ]; then
-            echo "ERROR: pubspec.yaml not found"
-            exit 1
-          fi
+          npm init -y
+          npm install @capacitor/core @capacitor/android
+          npm install -D @capacitor/cli
 
-          if [ ! -d android ]; then
-            echo "Generating Android project..."
-            flutter create --platforms=android .
-          fi
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.rissnotslow.webapk",
+            "appName": "RissNotSlow WebAPK",
+            "webDir": "www"
+          }
+          EOF
 
-      - name: Get Dependencies
+      - name: Create Android Project
         run: |
-          flutter pub get
+          npx cap add android
+          npx cap sync android
 
-      - name: Build Release APK
+      - name: Build APK
+        working-directory: android
         run: |
-          flutter build apk --release --no-pub
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Verify APK
-        run: |
-          APK="build/app/outputs/flutter-apk/app-release.apk"
-
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK file not found!"
-            exit 1
-          fi
-
-          ls -lh "$APK"
-
-      - name: Rename APK
-        run: |
-          mkdir -p output
-          cp build/app/outputs/flutter-apk/app-release.apk \
-            "output/android-${{ inputs.jobId }}.apk"
-
-      - name: Upload APK Artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: android-apk-${{ inputs.jobId }}
-          path: output/android-${{ inputs.jobId }}.apk
+          name: WebAPK-${{ inputs.jobId }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
-
-      - name: Build Summary
-        if: always()
-        run: |
-          echo "## Android Build Summary" >> $GITHUB_STEP_SUMMARY
-          echo "- Job ID: ${{ inputs.jobId }}" >> $GITHUB_STEP_SUMMARY
-          echo "- User ID: ${{ inputs.userId }}" >> $GITHUB_STEP_SUMMARY
-          echo "- Status: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
